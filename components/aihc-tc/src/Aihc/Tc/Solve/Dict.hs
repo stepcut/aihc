@@ -1585,8 +1585,7 @@ givenRewriteRuleSets givens = do
   -- sides are reduced too. The proof still names the given as written.
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) decomposed
   let reducedEqualities = decomposed <> [equality | equality@(left, right, _) <- reduced, (left, right) `notElem` [(l, r) | (l, r, _) <- decomposed]]
-  derived <- substitutedEqualities reducedEqualities
-  let equalities = reducedEqualities <> derived
+  equalities <- closeEqualities (8 :: Int) reducedEqualities
   oriented <- mapM orient equalities
   let familyRules = concat [rules | (rules, _, _) <- oriented]
       variableRules = concat [rules | (_, rules, _) <- oriented]
@@ -1615,6 +1614,22 @@ givenRewriteRuleSets givens = do
         tvUnique kindVariable `elem` typeVariableUniques (tvKind variable)
       ]
     kindRules _ _ = []
+    -- A substituted equality can decompose, and its parts can fix more
+    -- variables. Nested GADT matches give @'[Int, Bool] ~ (t1 ': ts1)@
+    -- and @ts1 ~ (t2 ': ts2)@. The first given decomposes to @ts1 ~
+    -- '[Bool]@. That rewrites the second given to @'[Bool] ~ (t2 ':
+    -- ts2)@, which decomposes to @t2 ~ Bool@. Only that equality solves
+    -- the wanted @Eq t2@. Each deeper match needs one more round.
+    closeEqualities rounds equalities
+      | rounds <= 0 = pure equalities
+      | otherwise = do
+          derived <- substitutedEqualities equalities
+          parts <- concat <$> mapM (decomposeGiven (8 :: Int)) derived
+          let known = [(left, right) | (left, right, _) <- equalities]
+              new = List.nubBy (\(l1, r1, _) (l2, r2, _) -> sameType l1 l2 && sameType r1 r2) [part | part@(left, right, _) <- parts, (left, right) `notElem` known]
+          if null new
+            then pure equalities
+            else closeEqualities (rounds - 1) (equalities <> new)
     -- A given that fixes a variable rewrites the other givens, and the
     -- result can reduce. Two nested GADT matches give @tp ~ Base sr@ and
     -- then @sr ~ 'SRInt@. The second given rewrites the first to @tp ~

@@ -1,0 +1,18 @@
+extensions: [DataKinds, GADTs, KindSignatures, StarIsType]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures #-}
+  module Test where
+  data Bool = True | False
+  data Int = Zero
+  class Same a where
+    same :: a -> a -> Bool
+  instance Same Bool where
+    same _ _ = True
+  data List (ts :: [*]) where
+    Nil :: List '[]
+    Cons :: t -> List ts -> List (t ': ts)
+  f :: List '[Int, Int, Bool] -> Bool
+  f (Cons _ (Cons _ (Cons x _))) = same x True
+status: pass
+reason: The given of a nested GADT pattern names the index of the enclosing pattern. The givens together fix the type of x to Bool, as in GHC.
