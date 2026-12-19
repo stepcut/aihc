@@ -659,19 +659,33 @@ deferOrReport skolems givenPredicates stuck = do
       familyEquality = case predicate of
         EqPred left right -> familyWaits left || familyWaits right
         _ -> False
+      -- A class wanted with a skolem of the branch can wait for a meta
+      -- variable that the enclosing scope solves. A given of the same class
+      -- can then prove it. In a local function without a signature, @go (B
+      -- r v) = A r v; go t = t@ with @A, B :: (v ~ F a k, C a v k) => R a
+      -- -> v -> T k@ gives the wanted @C a (F a k1) k1@. Only the second
+      -- equation gives @k1@ the index @k@ of the argument. Then the given
+      -- @v ~ F a k@ rewrites the wanted to the given @C a v k@.
+      classGivenWaits = case predicate of
+        ClassPred className _ -> not (null (predMetaVars predicate)) && any (sameClass className) givens
+        _ -> False
+      sameClass className given = case given of
+        ClassPred givenClass _ -> givenClass == className
+        _ -> False
+      keepsSkolems = familyEquality || classGivenWaits
       deferrable =
         waits
           && ( any isUnknownConstraint givens
                  || not (any (`elem` skolems) (predTyVars predicate))
-                 || familyEquality
+                 || keepsSkolems
              )
   if deferrable
     then
       pure
         [ stuck
             { ctPred = predicate,
-              ctBranchSkolems = [skolem | familyEquality, skolem <- skolems] <> ctBranchSkolems stuck,
-              ctBranchOuterMetas = [meta | familyEquality, meta <- predMetaVars predicate] <> ctBranchOuterMetas stuck
+              ctBranchSkolems = [skolem | keepsSkolems, skolem <- skolems] <> ctBranchSkolems stuck,
+              ctBranchOuterMetas = [meta | keepsSkolems, meta <- predMetaVars predicate] <> ctBranchOuterMetas stuck
             }
         ]
     else do

@@ -1,0 +1,23 @@
+extensions: [GADTs, TypeFamilies, MultiParamTypeClasses, FlexibleContexts]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, MultiParamTypeClasses, FlexibleContexts #-}
+  module Test where
+  data Bool = True | False
+  data Char = Char
+  data Int = Int
+  data R a = R
+  type family F a k where
+    F Char Bool = Int
+  class C a v k
+  instance C Char Int Bool
+  data T k where
+    A :: (v ~ F a k, C a v k) => R a -> v -> T k
+    B :: (v ~ F a k, C a v k) => R a -> v -> T k
+  f :: T k -> T k
+  f t0 = go t0
+    where
+      go (B r v) = A r v
+      go t = t
+status: pass
+reason: A local binding without a signature rebuilds a constructor from the givens of its GADT pattern. The other equation fixes the index of the result, and the givens then solve the constructor context, as in GHC.
