@@ -429,11 +429,39 @@ processEq (wl, inerts) ct = do
       -- still waits for a meta variable, the wanted waits too (see
       -- 'solveWantedWithGivens').
       givens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
-      if not (all (null . predMetaVars) givens)
+      scopeGivenWaits <- scopeGivenWaitsFor errCt
+      if not (all (null . predMetaVars) givens) || scopeGivenWaits
         then pure (wl, addInertDict ct inerts)
         else do
           _ <- reportEqError errCt
           pure (wl, inerts)
+
+-- | Whether a given of the scope still waits for a meta variable, and
+-- the givens connect it to a type variable of the wanted. The givens can
+-- then prove the wanted after the meta variable gets its solution. A
+-- local binding of a nested GADT pattern solves its equalities before the
+-- enclosing pattern solves its own wanteds. In @f (Ext (TCons te TNil) _)
+-- = again Int where again n = use te n@, the inner pattern has the
+-- scrutinee type @TList t0@, and gives @t0 ~ ('(k, a) ': tys)@. Only the
+-- wanted @e ~ TList t0@ of the outer pattern gives @t0@ its solution.
+-- Then the givens prove the wanted @a ~ Int@ of @again@.
+--
+-- A deeper pattern names the meta variable only through the givens of the
+-- patterns around it: @t0 ~ ('(k1, a1) ': tys1)@ and then @tys1 ~ ('(k2,
+-- a2) ': tys2)@. Thus the type variables that wait are those of the
+-- givens with a meta variable, and of each given that shares a type
+-- variable with them.
+scopeGivenWaitsFor :: Ct -> TcM Bool
+scopeGivenWaitsFor ct = do
+  predicate <- zonkPred (ctPred ct)
+  givens <- getGivenPredicates >>= mapM zonkPred
+  let variables = predTyVars predicate
+      (waiting, others) = partition (not . null . predMetaVars) givens
+      connect known rest =
+        let (joined, apart) = partition (any (`elem` known) . predTyVars) rest
+         in if null joined then known else connect (known <> concatMap predTyVars joined) apart
+      waitingVariables = connect (concatMap predTyVars waiting) others
+  pure (not (null waiting) && any (`elem` waitingVariables) variables)
 
 -- | Solve an implication constraint.
 --
