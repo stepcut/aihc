@@ -1039,7 +1039,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
           ( Set.fromList
               ( [ unique
                 | ct <- residualCts,
-                  not (abstractable (ctPred ct)),
+                  not (abstractable ct),
                   unique <- predKindedMetaVars (ctPred ct),
                   unique `Set.notMember` envMetaSet
                 ]
@@ -1057,13 +1057,13 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       -- variables. In @f v = composeFilter addHeader@ with @f :: () -> m
       -- ()@, the constraint @FilterMonad c m@ connects @c@ to @m@, so @f@
       -- also abstracts over @HasHeaders c@.
-      classMetaSets = [generalizableMetas (ctPred ct) | ct <- residualCts, abstractable (ctPred ct)]
+      classMetaSets = [generalizableMetas (ctPred ct) | ct <- residualCts, abstractable ct]
       growMetas metas =
         let grown = Set.unions (metas : [Set.fromList connected | connected <- classMetaSets, any (`Set.member` metas) connected])
          in if Set.size grown == Set.size metas then metas else growMetas grown
       binderInfos = [(key, Set.toList (growMetas (Set.fromList binderMetas))) | (key, binderMetas) <- typeBinderInfos]
       ownersOf metas = [key | (key, binderMetas) <- binderInfos, any (`elem` binderMetas) metas]
-      classConstraints = [(generalizable, ownersOf generalizable) | ct <- residualCts, abstractable (ctPred ct), let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
+      classConstraints = [(generalizable, ownersOf generalizable) | ct <- residualCts, abstractable ct, let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
       -- Haskell 2010 rule 1 keeps the constrained type variables of a
       -- restricted group monomorphic. A binder that shares such a variable
       -- belongs to the restricted group too, so its constraints also keep
@@ -1080,7 +1080,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         let predicate = ctPred ct
             generalizable = generalizableMetas predicate
             owners = ownersOf generalizable
-         in if null generalizable || null owners || not (abstractable predicate) || any (`Set.member` restrictedBinders) owners
+         in if null generalizable || null owners || not (abstractable ct) || any (`Set.member` restrictedBinders) owners
               then (preds, outerCts ++ [ct], givens)
               else (foldr (MonoidMap.adjust (addPredicate predicate)) preds owners, outerCts, givens ++ [ct])
       -- Each occurrence of a predicate gets evidence from the same given.
@@ -1109,15 +1109,19 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       pure (ct {ctPred = predicate})
     splitUnabstractable isFamily ct =
       case ctPred ct of
-        EqPred {} | not (canAbstract isFamily (ctPred ct)) -> splitStuckEquality ct
+        EqPred {} | null (ctBranchGivens ct), not (canAbstract isFamily ct) -> splitStuckEquality ct
         _ -> pure [ct]
     -- Whether a binder can abstract over a constraint. Each other
     -- constraint goes to the enclosing scope.
-    canAbstract isFamily predicate =
-      case predicate of
+    --
+    -- An equality that keeps givens waits for them, not for a use of the
+    -- binder. If the binder abstracts over it and has no use, a false
+    -- equality gets no error.
+    canAbstract isFamily ct =
+      case ctPred ct of
         ClassPred {} -> True
         IrredPred {} -> True
-        EqPred left right -> quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right
+        EqPred left right -> null (ctBranchGivens ct) && (quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right)
         _ -> False
     -- The kinds of the type variables of a binder are a part of its type.
     binderMetaInfo placeholderMap name = do
@@ -1337,7 +1341,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
             pure $ case result of
               EqSolved -> []
               EqStuck stuck -> [stuck]
-              EqError err -> [err]
+              EqError _ -> [constraint]
           else pure [constraint]
       _ -> pure [constraint]
 
@@ -1443,7 +1447,7 @@ solveEscapeEqualities (ForAll tyVars predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
 -- | Put the equalities that left a scope with its givens after the other
 -- equalities, as the solver does (see 'Aihc.Tc.Solve.addWork'). The other
@@ -1563,7 +1567,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionaryCt ct = do
       result <- solveDictWithGivens predicates ct

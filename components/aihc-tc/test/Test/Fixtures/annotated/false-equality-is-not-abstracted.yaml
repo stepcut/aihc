@@ -1,0 +1,25 @@
+extensions: [GADTs, TypeFamilies, ScopedTypeVariables]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, ScopedTypeVariables #-}
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Bool = True
+  data Proxy a = Proxy
+  data Eql a b where
+    Refl :: Eql a a
+  data Ex where
+    Ex :: Eql x Bool -> Proxy x -> Ex
+  type family G x n where
+    G Bool n = Char
+  useG :: (G x n ~ Int) => Proxy x -> Proxy n -> ()
+  useG _ _ = ()
+  f t (e :: Ex) n = case t of
+    Refl -> case e of
+      Ex Refl p -> useG p n `seq` ()
+  seq :: a -> b -> b
+  seq _ y = y
+typechecks: [false]
+status: pass
+reason: The given x ~ Bool reduces the wanted G x n ~ Int to Char ~ Int, which is false. The binding f must not abstract over it, although the type of n is not known.

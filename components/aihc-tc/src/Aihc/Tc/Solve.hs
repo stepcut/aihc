@@ -25,6 +25,7 @@ where
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.Evidence (EvTerm (..))
 import Aihc.Tc.Generalize (escapedSkolems)
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Monad
@@ -510,15 +511,43 @@ processEq (wl, inerts) ct = do
       -- Cannot solve yet. The loop retries it when the worklist is empty.
       pure (wl, addInertEq stuckCt inerts)
     EqError errCt -> do
-      -- A wanted that left a branch keeps its givens. When one of them
-      -- still waits for a meta variable, the wanted waits too (see
-      -- 'solveWantedWithGivens').
-      givens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
-      if not (all (null . predMetaVars) givens)
-        then pure (wl, addInertDict ct inerts)
-        else do
+      waiting <- waitingGivens ct
+      if null waiting
+        then do
           _ <- reportEqError errCt
           pure (wl, inerts)
+        else do
+          waitingCt <- keepGivens waiting ct
+          pure (wl, addInertDict waitingCt inerts)
+
+-- | The givens in scope, and the givens that the wanted keeps, that still
+-- have a meta variable.
+--
+-- An equality that fails is an error only when no such given exists. A
+-- solution of the meta variable can change what the given proves. In @f
+-- (Ext (TCons te TNil) _) = again Int where again n = use te n@, the solver
+-- examines the group of @again@ before the type of the first field of
+-- @Ext@ is known. The given @t0 ~ (a1 ': as1)@ then does not yet prove the
+-- wanted @a1 ~ Int@.
+waitingGivens :: Ct -> TcM [Pred]
+waitingGivens ct = do
+  scopeGivens <- getGivenPredicates
+  givens <- mapM zonkPred (map ctPred (ctBranchGivens ct) <> scopeGivens)
+  pure (nub (filter (not . null . predMetaVars) givens))
+
+-- | Add givens to the givens that a wanted keeps. The solver then tries the
+-- wanted again when one of them changes, and a local binding group does not
+-- abstract over the wanted.
+keepGivens :: [Pred] -> Ct -> TcM Ct
+keepGivens predicates ct = do
+  kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+  new <- mapM given (filter (`notElem` kept) predicates)
+  pure ct {ctBranchGivens = ctBranchGivens ct <> new}
+  where
+    given predicate = do
+      evidence <- freshEvVar
+      bindEvidence evidence (EvGiven predicate)
+      pure (mkWantedCt predicate evidence (ctOrigin ct) (ctLoc ct)) {ctFlavor = Given}
 
 -- | Solve an implication constraint.
 --
@@ -711,10 +740,8 @@ solveWantedWithGivens skolems givenPredicates givenEqualities ct = case ctPred c
         -- then follows from the given. The wanted leaves the branch with
         -- its givens, and the enclosing scope solves it again when the
         -- givens change.
-        givens <- mapM zonkPred givenPredicates
-        if not (all (null . predMetaVars) givens)
-          then pure [ct]
-          else reportEqError errCt
+        waiting <- withGivenPredicates givenPredicates (waitingGivens ct)
+        if null waiting then reportEqError errCt else pure [ct]
   ClassPred {} -> do
     result <- solveDictWithGivens givenPredicates ct
     case result of

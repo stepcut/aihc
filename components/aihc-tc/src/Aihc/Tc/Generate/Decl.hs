@@ -4980,7 +4980,12 @@ openResidualCts inferredType solveResult = do
   -- parameter gets the empty exception context.
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
-  let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
+  -- An equality that waited for a given of its branch can be false. No
+  -- caller can prove it, so the binding must not abstract over it.
+  falseCts <- filterM isFalseEquality residualCts
+  let falseEvidence = map ctEvVar falseCts
+      canGeneralize ct = predicateCanGeneralize isFamily (ctPred ct) && ctEvVar ct `notElem` falseEvidence
+      (openCts, defaultedCts) = partition canGeneralize residualCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
   -- dictionary solver a second attempt before the error report. Every
@@ -4998,6 +5003,17 @@ openResidualCts inferredType solveResult = do
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
+
+    isFalseEquality ct =
+      case ctPred ct of
+        EqPred {} | not (null (ctBranchGivens ct)) -> do
+          before <- saveTcSnapshot
+          result <- solveEquality ct
+          restoreTcSnapshot before
+          pure $ case result of
+            EqError _ -> True
+            _ -> False
+        _ -> pure False
 
     splitUnquantifiable isFamily keep ct = do
       predicate <- zonkPred (ctPred ct)
